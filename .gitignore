@@ -3,3 +3,6 @@ node_modules/
 
 # Ignore environment variables
 .env
+
+# Build output
+dist/
