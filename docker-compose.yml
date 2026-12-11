@@ -1,0 +1,105 @@
+# Backend stack: Postgres + Redis + API
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: task-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      POSTGRES_DB: ${DB_NAME:-task_management}
+    ports:
+      - "5432:5432"
+    volumes:
+      - task-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-task_management}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - task-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: task-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - task-net
+
+  api:
+    build: .
+    image: task-be:latest
+    container_name: task-be
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 5000
+      # Compose DNS uses service names (not localhost)
+      DB_HOST: postgres
+      DB_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    ports:
+      - "5000:5000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "require('http').get('http://127.0.0.1:5000/health',(r)=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    networks:
+      - task-net
+
+  # One-shot: docker compose --profile migrate run --rm migrate
+  migrate:
+    profiles: ["migrate"]
+    image: task-be:latest
+    build: .
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      DB_HOST: postgres
+      DB_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    command: ["node", "dist/database/migrate.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - task-net
+
+networks:
+  task-net:
+    name: task-net
+
+volumes:
+  task-pg-data:
+    name: task-pg-data
