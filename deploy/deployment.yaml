@@ -15,10 +15,14 @@ spec:
       labels:
         app: api
     spec:
+      # Needed only while the GHCR package is Private.
+      imagePullSecrets:
+        - name: ghcr-pull-secret
       containers:
         - name: api
-          image: task-be:latest
-          imagePullPolicy: Never
+          # Was: task-be:latest + imagePullPolicy: Never (local kind load)
+          image: ghcr.io/jayanjan13/task_management_be:latest
+          imagePullPolicy: Always
           ports:
             - containerPort: 5000
           envFrom:
