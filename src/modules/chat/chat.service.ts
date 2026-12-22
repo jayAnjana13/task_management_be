@@ -4,6 +4,7 @@ import { CreateMessageInput, UpdateMessageInput } from '../../utils/validation';
 import { QueryParams } from '../../utils/pagination';
 import { projectService } from '../project/project.service';
 import { notificationService } from '../notification';
+import { invalidateCachedResources } from '../../utils/cacheInvalidation';
 
 export interface Message {
   id: string;
@@ -262,6 +263,8 @@ class ChatService {
       [data.content, projectId, userId, data.replyToId]
     );
 
+    await invalidateCachedResources('chat');
+
     const createdMessage = await this.getMessageById(result.rows[0].id, userId);
 
     await this.notifyProjectMessageRecipients(projectId, userId, createdMessage.content);
@@ -341,6 +344,8 @@ class ChatService {
       [data.content, messageId]
     );
 
+    await invalidateCachedResources('chat');
+
     return this.getMessageById(messageId, userId);
   }
 
@@ -355,6 +360,8 @@ class ChatService {
     }
 
     await query('DELETE FROM messages WHERE id = $1', [messageId]);
+
+    await invalidateCachedResources('chat');
   }
 
   // Get recent messages for a project (for initial load)

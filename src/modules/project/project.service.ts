@@ -3,6 +3,7 @@ import { NotFoundError, ForbiddenError } from '../../utils/errors';
 import { CreateProjectInput, UpdateProjectInput, AddProjectMemberInput } from '../../utils/validation';
 import { QueryParams, buildWhereClause, buildSearchClause } from '../../utils/pagination';
 import { notificationService } from '../notification';
+import { invalidateCachedResources } from '../../utils/cacheInvalidation';
 
 export interface Project {
   id: string;
@@ -129,7 +130,7 @@ class ProjectService {
 
   // Create new project
   async createProject(userId: string, data: CreateProjectInput): Promise<Project> {
-    return withTransaction(async (client) => {
+    const created = await withTransaction(async (client) => {
       // Create project
       const projectResult = await client.query(
         `INSERT INTO projects (name, description, owner_id)
@@ -161,6 +162,10 @@ class ProjectService {
 
       return this.mapProject({ ...fullProjectResult.rows[0], member_count: 1, task_count: 0 });
     });
+
+    await invalidateCachedResources('projects');
+
+    return created;
   }
 
   // Update project
@@ -210,6 +215,9 @@ class ProjectService {
       throw new NotFoundError('Project not found');
     }
 
+    // Task responses embed the project name
+    await invalidateCachedResources('projects', 'tasks');
+
     return this.getProjectById(projectId, userId);
   }
 
@@ -228,6 +236,9 @@ class ProjectService {
     if (result.rows.length === 0) {
       throw new NotFoundError('Project not found');
     }
+
+    // Deleting a project cascades to its tasks and messages
+    await invalidateCachedResources('projects', 'tasks', 'chat');
   }
 
   // Get project members
@@ -282,6 +293,9 @@ class ProjectService {
        RETURNING id, project_id, user_id, role, joined_at`,
       [projectId, data.userId, data.role]
     );
+
+    // Membership changes who can see the project's tasks and chat
+    await invalidateCachedResources('projects', 'tasks', 'chat');
 
     // Get full member details
     const memberResult = await query(
@@ -343,6 +357,8 @@ class ProjectService {
     }
 
     await query('DELETE FROM project_members WHERE id = $1', [memberId]);
+
+    await invalidateCachedResources('projects', 'tasks', 'chat');
   }
 
   // Helper: Check if user has access to project (admin always has access)
