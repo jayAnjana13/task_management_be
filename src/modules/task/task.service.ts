@@ -106,8 +106,9 @@ class TaskService {
     const allParams = [...baseParams, ...filterParams, ...searchParams];
 
     // Get total count
+    // DISTINCT: the project_members join yields one row per member for each task
     const countQuery = `
-      SELECT COUNT(*) as total
+      SELECT COUNT(DISTINCT t.id) as total
       FROM tasks t
       JOIN projects p ON t.project_id = p.id
       LEFT JOIN project_members pm ON p.id = pm.project_id
