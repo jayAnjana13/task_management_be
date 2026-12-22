@@ -3,6 +3,7 @@ import { Server as HttpServer } from 'http';
 import jwt from 'jsonwebtoken';
 import { config, isAllowedOrigin } from '../../config';
 import { z } from 'zod';
+import { isAppError } from '../../utils/errors';
 import { chatService, Message } from './chat.service';
 import { projectService } from '../project/project.service';
 import { query } from '../../database';
@@ -24,10 +25,13 @@ interface JwtPayload {
   role: 'admin' | 'user';
 }
 
-const typingPayloadSchema = z.object({
-  projectId: z.string().uuid(),
-  recipientId: z.string().uuid().optional(),
-});
+// A typing event targets either a project room (projectId) or a single user (recipientId)
+const typingPayloadSchema = z
+  .object({
+    projectId: z.string().uuid().optional(),
+    recipientId: z.string().uuid().optional(),
+  })
+  .refine((p) => p.projectId || p.recipientId, 'projectId or recipientId is required');
 
 type TypingPayload = z.infer<typeof typingPayloadSchema>;
 
@@ -203,12 +207,11 @@ export function initializeSocketIO(httpServer: HttpServer): SocketServer {
     // Send direct message
     socket.on(
       'send-direct-message',
-      async (data: { projectId: string; recipientId: string; content: string; replyToId?: string }) => {
+      async (data: { recipientId: string; content: string; replyToId?: string }) => {
         try {
           if (!socket.user) return;
 
           const message = await chatService.createDirectMessage(
-            data.projectId,
             socket.user.id,
             data.recipientId,
             { content: data.content, replyToId: data.replyToId, recipientId: data.recipientId }
@@ -218,7 +221,9 @@ export function initializeSocketIO(httpServer: HttpServer): SocketServer {
           io.to(`user:${data.recipientId}`).emit('new-message', message);
         } catch (error) {
           console.error('Send direct message error:', error);
-          socket.emit('error', { message: 'Failed to send direct message' });
+          socket.emit('error', {
+            message: isAppError(error) ? error.message : 'Failed to send direct message',
+          });
         }
       }
     );
@@ -282,12 +287,11 @@ export function initializeSocketIO(httpServer: HttpServer): SocketServer {
         if (!typedPayload) return;
 
         if (typedPayload.recipientId) {
-          const [senderHasAccess, recipientHasAccess] = await Promise.all([
-            projectService.userHasAccess(typedPayload.projectId, socket.user.id),
-            projectService.userHasAccess(typedPayload.projectId, typedPayload.recipientId),
-          ]);
-
-          if (!senderHasAccess || !recipientHasAccess) {
+          const sharedProjectId = await chatService.getSharedProjectId(
+            socket.user.id,
+            typedPayload.recipientId
+          );
+          if (!sharedProjectId) {
             return;
           }
 
@@ -296,10 +300,11 @@ export function initializeSocketIO(httpServer: HttpServer): SocketServer {
             firstName: socket.user.firstName,
             lastName: socket.user.lastName,
             recipientId: typedPayload.recipientId,
-            projectId: typedPayload.projectId,
           });
           return;
         }
+
+        if (!typedPayload.projectId) return;
 
         socket.to(`project:${typedPayload.projectId}`).emit('user-typing', {
           userId: socket.user.id,
@@ -319,22 +324,22 @@ export function initializeSocketIO(httpServer: HttpServer): SocketServer {
         if (!typedPayload) return;
 
         if (typedPayload.recipientId) {
-          const [senderHasAccess, recipientHasAccess] = await Promise.all([
-            projectService.userHasAccess(typedPayload.projectId, socket.user.id),
-            projectService.userHasAccess(typedPayload.projectId, typedPayload.recipientId),
-          ]);
-
-          if (!senderHasAccess || !recipientHasAccess) {
+          const sharedProjectId = await chatService.getSharedProjectId(
+            socket.user.id,
+            typedPayload.recipientId
+          );
+          if (!sharedProjectId) {
             return;
           }
 
           io.to(`user:${typedPayload.recipientId}`).emit('user-stopped-typing', {
             userId: socket.user.id,
             recipientId: typedPayload.recipientId,
-            projectId: typedPayload.projectId,
           });
           return;
         }
+
+        if (!typedPayload.projectId) return;
 
         socket.to(`project:${typedPayload.projectId}`).emit('user-stopped-typing', {
           userId: socket.user.id,

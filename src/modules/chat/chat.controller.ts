@@ -17,11 +17,10 @@ export const getMessages = asyncHandler(async (req: Request, res: Response) => {
   paginatedResponse(res, messages, pagination);
 });
 
-// Get direct messages between current user and a project member
+// Get direct messages between current user and another user
 export const getDirectMessages = asyncHandler(async (req: Request, res: Response) => {
   const params = getQueryParams(req, ['created_at'], []);
   const { messages, total } = await chatService.getDirectMessages(
-    req.params.projectId,
     req.user!.id,
     req.params.memberId,
     params
@@ -49,10 +48,9 @@ export const createMessage = asyncHandler(async (req: Request, res: Response) =>
   successResponse(res, message, 'Message sent successfully', 201);
 });
 
-// Create direct message to a project member
+// Create direct message to a user who shares a project with the sender
 export const createDirectMessage = asyncHandler(async (req: Request, res: Response) => {
   const message = await chatService.createDirectMessage(
-    req.params.projectId,
     req.user!.id,
     req.params.memberId,
     req.body
