@@ -2,6 +2,7 @@ import { query } from '../../database';
 import { NotFoundError, ForbiddenError } from '../../utils/errors';
 import { UpdateUserInput } from '../../utils/validation';
 import { QueryParams, buildWhereClause, buildSearchClause } from '../../utils/pagination';
+import { invalidateCachedResources } from '../../utils/cacheInvalidation';
 
 export interface User {
   id: string;
@@ -133,6 +134,9 @@ class UserService {
       throw new NotFoundError('User not found');
     }
 
+    // User names are embedded in project, task and chat responses
+    await invalidateCachedResources('users', 'projects', 'tasks', 'chat');
+
     return this.mapUser(result.rows[0]);
   }
 
@@ -150,6 +154,8 @@ class UserService {
       throw new NotFoundError('User not found');
     }
 
+    await invalidateCachedResources('users');
+
     return this.mapUser(result.rows[0]);
   }
 
@@ -163,6 +169,8 @@ class UserService {
     if (result.rows.length === 0) {
       throw new NotFoundError('User not found');
     }
+
+    await invalidateCachedResources('users');
   }
 
   // Activate user (admin only)
@@ -175,6 +183,8 @@ class UserService {
     if (result.rows.length === 0) {
       throw new NotFoundError('User not found');
     }
+
+    await invalidateCachedResources('users');
   }
 
   // Delete user (admin only)
@@ -186,6 +196,9 @@ class UserService {
     if (result.rows.length === 0) {
       throw new NotFoundError('User not found');
     }
+
+    // Deleting a user cascades to their projects, tasks and messages
+    await invalidateCachedResources('users', 'projects', 'tasks', 'chat');
   }
 
   // Map database row to User object

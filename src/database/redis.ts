@@ -83,11 +83,15 @@ export const cache = {
 
   // Delete cache by pattern
   async delByPattern(pattern: string): Promise<void> {
-    if (!redis) return;
+    const client = redis;
+    if (!client) return;
     try {
-      const keys = await redis.keys(pattern);
-      if (keys.length > 0) {
-        await redis.del(...keys);
+      // SCAN instead of KEYS so a large keyspace doesn't block Redis
+      const stream = client.scanStream({ match: pattern, count: 100 });
+      for await (const keys of stream as AsyncIterable<string[]>) {
+        if (keys.length > 0) {
+          await client.del(...keys);
+        }
       }
     } catch (error) {
       console.error('Cache delete by pattern error:', error);

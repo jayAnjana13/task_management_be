@@ -17,7 +17,6 @@ const projectIdParamSchema = z.object({
 });
 
 const directMessageParamSchema = z.object({
-  projectId: uuidSchema,
   memberId: uuidSchema,
 });
 
@@ -41,16 +40,16 @@ router.post(
   chatController.createMessage
 );
 
-// Get direct messages between current user and a project member
+// Get direct messages between current user and another user
 router.get(
-  '/projects/:projectId/direct/:memberId/messages',
+  '/direct/:memberId/messages',
   validateParams(directMessageParamSchema),
   chatController.getDirectMessages
 );
 
-// Send direct message to a project member
+// Send direct message to a user who shares a project with the sender
 router.post(
-  '/projects/:projectId/direct/:memberId/messages',
+  '/direct/:memberId/messages',
   validateParams(directMessageParamSchema),
   validateBody(createMessageSchema),
   chatController.createDirectMessage

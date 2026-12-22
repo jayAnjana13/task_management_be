@@ -4,6 +4,7 @@ import { CreateMessageInput, UpdateMessageInput } from '../../utils/validation';
 import { QueryParams } from '../../utils/pagination';
 import { projectService } from '../project/project.service';
 import { notificationService } from '../notification';
+import { invalidateCachedResources } from '../../utils/cacheInvalidation';
 
 export interface Message {
   id: string;
@@ -126,13 +127,27 @@ class ChatService {
     return { messages, total };
   }
 
-  // Get direct messages between two project members
+  // Oldest project that both users belong to (as owner or member), or null if none
+  async getSharedProjectId(userId: string, otherUserId: string): Promise<string | null> {
+    const result = await query(
+      `SELECT p.id
+       FROM projects p
+       WHERE (p.owner_id = $1 OR EXISTS (
+               SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = $1))
+         AND (p.owner_id = $2 OR EXISTS (
+               SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = $2))
+       ORDER BY p.created_at ASC
+       LIMIT 1`,
+      [userId, otherUserId]
+    );
+    return result.rows[0]?.id ?? null;
+  }
+
+  // Get the direct message thread between two users (across all projects they share)
   async getDirectMessages(
-    projectId: string,
     userId: string,
     memberId: string,
-    params: QueryParams,
-    userRole?: 'admin' | 'user'
+    params: QueryParams
   ): Promise<MessageListResult> {
     const { limit, offset } = params;
 
@@ -140,22 +155,11 @@ class ChatService {
       throw new ForbiddenError('You cannot create a direct chat with yourself');
     }
 
-    const hasAccess = await projectService.userHasAccess(projectId, userId, userRole);
-    if (!hasAccess) {
-      throw new ForbiddenError('You do not have access to this project');
-    }
-
-    const memberHasAccess = await projectService.userHasAccess(projectId, memberId, userRole);
-    if (!memberHasAccess) {
-      throw new NotFoundError('Project member not found');
-    }
-
     const countResult = await query(
       `SELECT COUNT(*) as total
        FROM messages
-       WHERE project_id = $1
-         AND ((user_id = $2 AND recipient_id = $3) OR (user_id = $3 AND recipient_id = $2))`,
-      [projectId, userId, memberId]
+       WHERE (user_id = $1 AND recipient_id = $2) OR (user_id = $2 AND recipient_id = $1)`,
+      [userId, memberId]
     );
     const total = parseInt(countResult.rows[0].total, 10);
 
@@ -173,11 +177,10 @@ class ChatService {
        LEFT JOIN users r ON m.recipient_id = r.id
        LEFT JOIN messages rm ON m.reply_to_id = rm.id
        LEFT JOIN users ru ON rm.user_id = ru.id
-       WHERE m.project_id = $1
-         AND ((m.user_id = $2 AND m.recipient_id = $3) OR (m.user_id = $3 AND m.recipient_id = $2))
+       WHERE (m.user_id = $1 AND m.recipient_id = $2) OR (m.user_id = $2 AND m.recipient_id = $1)
        ORDER BY m.created_at DESC
-       LIMIT $4 OFFSET $5`,
-      [projectId, userId, memberId, limit, offset]
+       LIMIT $3 OFFSET $4`,
+      [userId, memberId, limit, offset]
     );
 
     return { messages: result.rows.map(this.mapMessage).reverse(), total };
@@ -210,18 +213,16 @@ class ChatService {
 
     const message = result.rows[0];
 
-    // Check project access
-    const hasAccess = await projectService.userHasAccess(message.project_id, userId);
-    if (!hasAccess) {
-      throw new ForbiddenError('You do not have access to this message');
-    }
-
-    if (
-      message.recipient_id &&
-      message.user_id !== userId &&
-      message.recipient_id !== userId
-    ) {
-      throw new ForbiddenError('You do not have access to this direct message');
+    if (message.recipient_id) {
+      // Direct messages are visible to their two participants only
+      if (message.user_id !== userId && message.recipient_id !== userId) {
+        throw new ForbiddenError('You do not have access to this direct message');
+      }
+    } else {
+      const hasAccess = await projectService.userHasAccess(message.project_id, userId);
+      if (!hasAccess) {
+        throw new ForbiddenError('You do not have access to this message');
+      }
     }
 
     return this.mapMessage(message);
@@ -262,6 +263,8 @@ class ChatService {
       [data.content, projectId, userId, data.replyToId]
     );
 
+    await invalidateCachedResources('chat');
+
     const createdMessage = await this.getMessageById(result.rows[0].id, userId);
 
     await this.notifyProjectMessageRecipients(projectId, userId, createdMessage.content);
@@ -271,7 +274,6 @@ class ChatService {
 
   // Create a direct message
   async createDirectMessage(
-    projectId: string,
     senderId: string,
     recipientId: string,
     data: CreateMessageInput
@@ -280,23 +282,18 @@ class ChatService {
       throw new ForbiddenError('You cannot message yourself');
     }
 
-    const senderHasAccess = await projectService.userHasAccess(projectId, senderId);
-    if (!senderHasAccess) {
-      throw new ForbiddenError('You do not have access to this project');
-    }
-
-    const recipientHasAccess = await projectService.userHasAccess(projectId, recipientId);
-    if (!recipientHasAccess) {
-      throw new NotFoundError('Project member not found');
+    // messages.project_id is required, so a DM is stored under a project both users share
+    const projectId = await this.getSharedProjectId(senderId, recipientId);
+    if (!projectId) {
+      throw new ForbiddenError('You can only message users who share a project with you');
     }
 
     if (data.replyToId) {
       const replyResult = await query(
         `SELECT id FROM messages
          WHERE id = $1
-           AND project_id = $2
-           AND ((user_id = $3 AND recipient_id = $4) OR (user_id = $4 AND recipient_id = $3))`,
-        [data.replyToId, projectId, senderId, recipientId]
+           AND ((user_id = $2 AND recipient_id = $3) OR (user_id = $3 AND recipient_id = $2))`,
+        [data.replyToId, senderId, recipientId]
       );
       if (replyResult.rows.length === 0) {
         throw new NotFoundError('Reply target message not found in this chat');
@@ -347,6 +344,8 @@ class ChatService {
       [data.content, messageId]
     );
 
+    await invalidateCachedResources('chat');
+
     return this.getMessageById(messageId, userId);
   }
 
@@ -361,6 +360,8 @@ class ChatService {
     }
 
     await query('DELETE FROM messages WHERE id = $1', [messageId]);
+
+    await invalidateCachedResources('chat');
   }
 
   // Get recent messages for a project (for initial load)

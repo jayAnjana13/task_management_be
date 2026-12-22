@@ -8,6 +8,7 @@ import {
 } from "../../utils/pagination";
 import { projectService } from "../project/project.service";
 import { notificationService } from "../notification";
+import { invalidateCachedResources } from "../../utils/cacheInvalidation";
 
 export interface Task {
   id: string;
@@ -105,8 +106,9 @@ class TaskService {
     const allParams = [...baseParams, ...filterParams, ...searchParams];
 
     // Get total count
+    // DISTINCT: the project_members join yields one row per member for each task
     const countQuery = `
-      SELECT COUNT(*) as total
+      SELECT COUNT(DISTINCT t.id) as total
       FROM tasks t
       JOIN projects p ON t.project_id = p.id
       LEFT JOIN project_members pm ON p.id = pm.project_id
@@ -258,6 +260,9 @@ class TaskService {
       ],
     );
 
+    // Project task counts are cached too
+    await invalidateCachedResources("tasks", "projects");
+
     const task = await this.getTaskById(result.rows[0].id, userId);
 
     if (task.assigneeId && task.assigneeId !== userId) {
@@ -329,6 +334,8 @@ class TaskService {
       params,
     );
 
+    await invalidateCachedResources("tasks", "projects");
+
     const updatedTask = await this.getTaskById(taskId, userId);
 
     if (
@@ -363,6 +370,8 @@ class TaskService {
     if (result.rows.length === 0) {
       throw new NotFoundError("Task not found");
     }
+
+    await invalidateCachedResources("tasks", "projects");
   }
 
   // Update task positions (for drag and drop)
@@ -370,21 +379,26 @@ class TaskService {
     updates: Array<{ id: string; position: number; status?: string }>,
     userId: string,
   ): Promise<void> {
-    for (const update of updates) {
-      // Check access
-      await this.getTaskById(update.id, userId);
+    try {
+      for (const update of updates) {
+        // Check access
+        await this.getTaskById(update.id, userId);
 
-      const setClause = update.status
-        ? "position = $1, status = $2"
-        : "position = $1";
-      const params = update.status
-        ? [update.position, update.status, update.id]
-        : [update.position, update.id];
+        const setClause = update.status
+          ? "position = $1, status = $2"
+          : "position = $1";
+        const params = update.status
+          ? [update.position, update.status, update.id]
+          : [update.position, update.id];
 
-      await query(
-        `UPDATE tasks SET ${setClause} WHERE id = $${params.length}`,
-        params,
-      );
+        await query(
+          `UPDATE tasks SET ${setClause} WHERE id = $${params.length}`,
+          params,
+        );
+      }
+    } finally {
+      // Earlier updates in the batch may have been applied even if a later one failed
+      await invalidateCachedResources("tasks");
     }
   }
 
