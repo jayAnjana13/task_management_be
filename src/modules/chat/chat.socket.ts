@@ -2,6 +2,7 @@ import { Server as SocketServer, Socket } from 'socket.io';
 import { Server as HttpServer } from 'http';
 import jwt from 'jsonwebtoken';
 import { config, isAllowedOrigin } from '../../config';
+import { z } from 'zod';
 import { chatService, Message } from './chat.service';
 import { projectService } from '../project/project.service';
 import { query } from '../../database';
@@ -23,10 +24,19 @@ interface JwtPayload {
   role: 'admin' | 'user';
 }
 
-interface TypingPayload {
-  projectId: string;
-  recipientId?: string;
-}
+const typingPayloadSchema = z.object({
+  projectId: z.string().uuid(),
+  recipientId: z.string().uuid().optional(),
+});
+
+type TypingPayload = z.infer<typeof typingPayloadSchema>;
+
+// Accepts a bare projectId string or an object; returns null for anything invalid
+const parseTypingPayload = (payload: unknown): TypingPayload | null => {
+  const normalized = typeof payload === 'string' ? { projectId: payload } : payload;
+  const result = typingPayloadSchema.safeParse(normalized);
+  return result.success ? result.data : null;
+};
 
 // Store active users per project
 const projectUsers = new Map<string, Set<string>>();
@@ -264,64 +274,74 @@ export function initializeSocketIO(httpServer: HttpServer): SocketServer {
     });
 
     // Typing indicator
-    socket.on('typing-start', async (payload: string | TypingPayload) => {
-      if (!socket.user) return;
+    socket.on('typing-start', async (payload: unknown) => {
+      try {
+        if (!socket.user) return;
 
-      const typedPayload = typeof payload === 'string' ? { projectId: payload } : payload;
+        const typedPayload = parseTypingPayload(payload);
+        if (!typedPayload) return;
 
-      if (typedPayload.recipientId) {
-        const [senderHasAccess, recipientHasAccess] = await Promise.all([
-          projectService.userHasAccess(typedPayload.projectId, socket.user.id),
-          projectService.userHasAccess(typedPayload.projectId, typedPayload.recipientId),
-        ]);
+        if (typedPayload.recipientId) {
+          const [senderHasAccess, recipientHasAccess] = await Promise.all([
+            projectService.userHasAccess(typedPayload.projectId, socket.user.id),
+            projectService.userHasAccess(typedPayload.projectId, typedPayload.recipientId),
+          ]);
 
-        if (!senderHasAccess || !recipientHasAccess) {
+          if (!senderHasAccess || !recipientHasAccess) {
+            return;
+          }
+
+          io.to(`user:${typedPayload.recipientId}`).emit('user-typing', {
+            userId: socket.user.id,
+            firstName: socket.user.firstName,
+            lastName: socket.user.lastName,
+            recipientId: typedPayload.recipientId,
+            projectId: typedPayload.projectId,
+          });
           return;
         }
 
-        io.to(`user:${typedPayload.recipientId}`).emit('user-typing', {
+        socket.to(`project:${typedPayload.projectId}`).emit('user-typing', {
           userId: socket.user.id,
           firstName: socket.user.firstName,
           lastName: socket.user.lastName,
-          recipientId: typedPayload.recipientId,
-          projectId: typedPayload.projectId,
         });
-        return;
+      } catch (error) {
+        console.error('Typing start error:', error);
       }
-
-      socket.to(`project:${typedPayload.projectId}`).emit('user-typing', {
-        userId: socket.user.id,
-        firstName: socket.user.firstName,
-        lastName: socket.user.lastName,
-      });
     });
 
-    socket.on('typing-stop', async (payload: string | TypingPayload) => {
-      if (!socket.user) return;
+    socket.on('typing-stop', async (payload: unknown) => {
+      try {
+        if (!socket.user) return;
 
-      const typedPayload = typeof payload === 'string' ? { projectId: payload } : payload;
+        const typedPayload = parseTypingPayload(payload);
+        if (!typedPayload) return;
 
-      if (typedPayload.recipientId) {
-        const [senderHasAccess, recipientHasAccess] = await Promise.all([
-          projectService.userHasAccess(typedPayload.projectId, socket.user.id),
-          projectService.userHasAccess(typedPayload.projectId, typedPayload.recipientId),
-        ]);
+        if (typedPayload.recipientId) {
+          const [senderHasAccess, recipientHasAccess] = await Promise.all([
+            projectService.userHasAccess(typedPayload.projectId, socket.user.id),
+            projectService.userHasAccess(typedPayload.projectId, typedPayload.recipientId),
+          ]);
 
-        if (!senderHasAccess || !recipientHasAccess) {
+          if (!senderHasAccess || !recipientHasAccess) {
+            return;
+          }
+
+          io.to(`user:${typedPayload.recipientId}`).emit('user-stopped-typing', {
+            userId: socket.user.id,
+            recipientId: typedPayload.recipientId,
+            projectId: typedPayload.projectId,
+          });
           return;
         }
 
-        io.to(`user:${typedPayload.recipientId}`).emit('user-stopped-typing', {
+        socket.to(`project:${typedPayload.projectId}`).emit('user-stopped-typing', {
           userId: socket.user.id,
-          recipientId: typedPayload.recipientId,
-          projectId: typedPayload.projectId,
         });
-        return;
+      } catch (error) {
+        console.error('Typing stop error:', error);
       }
-
-      socket.to(`project:${typedPayload.projectId}`).emit('user-stopped-typing', {
-        userId: socket.user.id,
-      });
     });
 
     // Get active users in a project

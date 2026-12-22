@@ -223,9 +223,9 @@ process.on('uncaughtException', (error: Error) => {
   gracefulShutdown('uncaughtException');
 });
 
-process.on('unhandledRejection', (reason: any) => {
+// Log unhandled rejections but keep serving; a single failed async task shouldn't take the API down
+process.on('unhandledRejection', (reason: unknown) => {
   console.error('Unhandled Rejection:', reason);
-  gracefulShutdown('unhandledRejection');
 });
 
 export { app, httpServer, io };
