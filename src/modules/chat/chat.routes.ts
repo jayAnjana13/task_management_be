@@ -40,6 +40,8 @@ router.post(
   chatController.createMessage
 );
 
+router.get('/direct/members', chatController.getDirectChatMembers);
+
 // Get direct messages between current user and another user
 router.get(
   '/direct/:memberId/messages',
