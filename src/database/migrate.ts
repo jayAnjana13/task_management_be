@@ -113,6 +113,20 @@ CREATE TABLE IF NOT EXISTS notifications (
 ALTER TABLE messages
 ADD COLUMN IF NOT EXISTS recipient_id UUID REFERENCES users(id) ON DELETE CASCADE;
 
+-- Direct messages belong to their two users, not to a project, so deleting a
+-- project must not cascade to them
+ALTER TABLE messages ALTER COLUMN project_id DROP NOT NULL;
+
+UPDATE messages SET project_id = NULL
+WHERE recipient_id IS NOT NULL AND project_id IS NOT NULL;
+
+DO $$ BEGIN
+  ALTER TABLE messages ADD CONSTRAINT messages_project_or_dm_chk
+    CHECK (recipient_id IS NOT NULL OR project_id IS NOT NULL);
+EXCEPTION
+  WHEN duplicate_object THEN null;
+END $$;
+
 -- Create indexes for better query performance
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
 CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
@@ -138,6 +152,8 @@ CREATE INDEX IF NOT EXISTS idx_messages_project_id ON messages(project_id);
 CREATE INDEX IF NOT EXISTS idx_messages_user_id ON messages(user_id);
 CREATE INDEX IF NOT EXISTS idx_messages_recipient_id ON messages(recipient_id);
 CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_dm_thread
+  ON messages(user_id, recipient_id, created_at DESC) WHERE recipient_id IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_notifications_user_id ON notifications(user_id);
 CREATE INDEX IF NOT EXISTS idx_notifications_is_read ON notifications(user_id, is_read);

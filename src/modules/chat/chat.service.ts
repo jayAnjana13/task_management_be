@@ -9,7 +9,7 @@ import { invalidateCachedResources } from '../../utils/cacheInvalidation';
 export interface Message {
   id: string;
   content: string;
-  projectId: string;
+  projectId?: string;
   userId: string;
   recipientId?: string;
   user?: {
@@ -282,10 +282,10 @@ class ChatService {
       throw new ForbiddenError('You do not have access to this project');
     }
 
-    // If replying to a message, verify it exists in the same project
+    // If replying to a message, verify it exists in the same project (and isn't a DM)
     if (data.replyToId) {
       const replyResult = await query(
-        'SELECT id FROM messages WHERE id = $1 AND project_id = $2',
+        'SELECT id FROM messages WHERE id = $1 AND project_id = $2 AND recipient_id IS NULL',
         [data.replyToId, projectId]
       );
       if (replyResult.rows.length === 0) {
@@ -320,9 +320,10 @@ class ChatService {
       throw new ForbiddenError('You cannot message yourself');
     }
 
-    // messages.project_id is required, so a DM is stored under a project both users share
-    const projectId = await this.getSharedProjectId(senderId, recipientId);
-    if (!projectId) {
+    // A DM belongs to the two users, not to a project. Sharing a project is only the
+    // permission to start/continue a conversation, so deleting a project keeps the history.
+    const sharedProjectId = await this.getSharedProjectId(senderId, recipientId);
+    if (!sharedProjectId) {
       throw new ForbiddenError('You can only message users who share a project with you');
     }
 
@@ -339,10 +340,10 @@ class ChatService {
     }
 
     const result = await query(
-      `INSERT INTO messages (content, project_id, user_id, recipient_id, reply_to_id)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO messages (content, user_id, recipient_id, reply_to_id)
+       VALUES ($1, $2, $3, $4)
        RETURNING id`,
-      [data.content, projectId, senderId, recipientId, data.replyToId]
+      [data.content, senderId, recipientId, data.replyToId]
     );
 
     const createdMessage = await this.getMessageById(result.rows[0].id, senderId);
@@ -356,7 +357,7 @@ class ChatService {
       type: 'message_received',
       title: 'New direct message',
       message: `${senderName} sent you a message: "${this.truncateMessage(createdMessage.content)}"`,
-      metadata: { projectId, senderId },
+      metadata: { senderId },
     });
 
     return createdMessage;
@@ -444,7 +445,7 @@ class ChatService {
     return {
       id: row.id,
       content: row.content,
-      projectId: row.project_id,
+      projectId: row.project_id || undefined,
       userId: row.user_id,
       recipientId: row.recipient_id || undefined,
       user: {
