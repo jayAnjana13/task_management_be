@@ -4,6 +4,11 @@ import { successResponse, paginatedResponse, noContentResponse } from '../../uti
 import { asyncHandler } from '../../middleware/errorHandler';
 import { getQueryParams, calculatePaginationMeta } from '../../utils/pagination';
 
+export const getDirectChatMembers = asyncHandler(async (req: Request, res: Response) => {
+  const members = await chatService.getDirectChatMembers(req.user!.id);
+  successResponse(res, members);
+});
+
 // Get messages for a project
 export const getMessages = asyncHandler(async (req: Request, res: Response) => {
   const params = getQueryParams(req, ['created_at'], []);

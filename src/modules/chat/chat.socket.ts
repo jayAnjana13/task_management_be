@@ -207,7 +207,10 @@ export function initializeSocketIO(httpServer: HttpServer): SocketServer {
     // Send direct message
     socket.on(
       'send-direct-message',
-      async (data: { recipientId: string; content: string; replyToId?: string }) => {
+      async (
+        data: { recipientId: string; content: string; replyToId?: string },
+        acknowledge?: (result: { success: boolean; message?: string }) => void
+      ) => {
         try {
           if (!socket.user) return;
 
@@ -219,11 +222,17 @@ export function initializeSocketIO(httpServer: HttpServer): SocketServer {
 
           io.to(`user:${socket.user.id}`).emit('new-message', message);
           io.to(`user:${data.recipientId}`).emit('new-message', message);
+          if (typeof acknowledge === 'function') {
+            acknowledge({ success: true });
+          }
         } catch (error) {
           console.error('Send direct message error:', error);
-          socket.emit('error', {
-            message: isAppError(error) ? error.message : 'Failed to send direct message',
-          });
+          const message = isAppError(error) ? error.message : 'Failed to send direct message';
+          if (typeof acknowledge === 'function') {
+            acknowledge({ success: false, message });
+          } else {
+            socket.emit('error', { message });
+          }
         }
       }
     );

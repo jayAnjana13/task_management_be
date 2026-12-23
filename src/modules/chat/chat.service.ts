@@ -39,6 +39,44 @@ export interface MessageListResult {
 }
 
 class ChatService {
+  async getDirectChatMembers(userId: string): Promise<Array<{
+    id: string;
+    firstName: string;
+    lastName: string;
+    email: string;
+    avatarUrl: string | null;
+  }>> {
+    const result = await query(
+      `WITH shared_projects AS (
+         SELECT p.id, p.owner_id
+         FROM projects p
+         WHERE p.owner_id = $1 OR EXISTS (
+           SELECT 1 FROM project_members pm
+           WHERE pm.project_id = p.id AND pm.user_id = $1
+         )
+       ), eligible_users AS (
+         SELECT owner_id AS user_id FROM shared_projects
+         UNION
+         SELECT pm.user_id FROM project_members pm
+         JOIN shared_projects p ON p.id = pm.project_id
+       )
+       SELECT u.id, u.first_name, u.last_name, u.email, u.avatar_url
+       FROM users u
+       JOIN eligible_users e ON e.user_id = u.id
+       WHERE u.id <> $1
+       ORDER BY u.first_name, u.last_name, u.id`,
+      [userId]
+    );
+
+    return result.rows.map((row) => ({
+      id: row.id,
+      firstName: row.first_name,
+      lastName: row.last_name,
+      email: row.email,
+      avatarUrl: row.avatar_url,
+    }));
+  }
+
   private truncateMessage(content: string): string {
     if (content.length <= 120) {
       return content;
